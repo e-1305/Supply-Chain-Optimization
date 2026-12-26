@@ -8,6 +8,8 @@ import pandas as pd
 
 from inventory_models import InventoryParameters, reorder_point, safety_stock
 
+DAYS_PER_YEAR = 365.0
+
 @dataclass
 class SimulationConfig:
     """Configuration for Monte Carlo inventory simulation."""
@@ -67,6 +69,35 @@ def simulate_policy(
     policy: Policy,
     sim_config: SimulationConfig,
 ) -> SimulationResults:
+    """Average `n_scenarios` independent simulated horizons for one (Q, R) policy.
+
+    Each scenario has its own seed, reused across policies, so service levels
+    are compared against the same demand.
+    """
+    seeds = np.random.SeedSequence(sim_config.seed).spawn(sim_config.n_scenarios)
+    runs = [_simulate_once(params, policy, sim_config, np.random.default_rng(s)) for s in seeds]
+
+    def mean(field: str) -> float:
+        return float(np.mean([getattr(run, field) for run in runs]))
+
+    return SimulationResults(
+        policy=policy,
+        average_inventory=mean("average_inventory"),
+        stockout_rate=mean("stockout_rate"),
+        fill_rate=mean("fill_rate"),
+        average_holding_cost=mean("average_holding_cost"),
+        average_stockout_cost=mean("average_stockout_cost"),
+        average_ordering_cost=mean("average_ordering_cost"),
+        average_total_cost=mean("average_total_cost"),
+    )
+
+
+def _simulate_once(
+    params: InventoryParameters,
+    policy: Policy,
+    sim_config: SimulationConfig,
+    rng: np.random.Generator,
+) -> SimulationResults:
     """Simulate daily inventory dynamics for a single (Q, R) policy.
 
     The simulation follows a simple continuous-review policy:
@@ -74,8 +105,6 @@ def simulate_policy(
     - If inventory position (on-hand + on-order) <= R, place an order of size Q.
     - After a random lead time, the order arrives and increases on-hand inventory.
     """
-    rng = np.random.default_rng(sim_config.seed)
-
     on_hand = policy.order_quantity + policy.safety_stock
     inventory_position = on_hand
     pipeline: List[Tuple[int, float]] = []  # (arrival_day, quantity)
@@ -126,7 +155,8 @@ def simulate_policy(
             inventory_position += policy.order_quantity
             ordering_costs += params.ordering_cost
 
-        holding_costs += on_hand * params.holding_cost
+        # holding_cost is per unit per year (as in the EOQ); charge one day of it.
+        holding_costs += on_hand * params.holding_cost / DAYS_PER_YEAR
         on_hand_history.append(on_hand)
 
     avg_inventory = float(np.mean(on_hand_history))
@@ -165,7 +195,7 @@ def build_policy_for_service_level(
     )
 
     if annual_demand is None:
-        annual_demand = params.demand_mean * 365.0
+        annual_demand = params.demand_mean * DAYS_PER_YEAR
     q_star = eoq(annual_demand=annual_demand, ordering_cost=params.ordering_cost, holding_cost=params.holding_cost)
     ss = safety_stock(local_params)
     r_point = reorder_point(local_params)

@@ -16,7 +16,7 @@ class InventoryParameters:
     demand_mean: float  # average demand per period (e.g. per day)
     demand_std: float  # standard deviation of demand per period
     lead_time: float  # lead time in periods (e.g. days)
-    holding_cost: float  # per-unit holding cost per period
+    holding_cost: float  # per-unit holding cost per year
     ordering_cost: float  # fixed cost per replenishment order
     stockout_cost: float  # per-unit stockout or penalty cost
     service_level: float  # target cycle service level, between 0 and 1

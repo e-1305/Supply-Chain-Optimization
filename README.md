@@ -36,19 +36,23 @@ ARIMA underperforms here because daily retail demand has strong weekly seasonali
 
 ### Inventory Scenario Analysis (Monte Carlo · 365-day horizon · 1,000 scenarios)
 
-Demand parameters derived directly from the Prophet 90-day forecast (mean = 19.4 units/day, std = 0.81).
+Demand parameters come from the 90-day forecast (mean = 19.4 units/day, std = 0.81).
 
 | Service Level | Safety Stock | Reorder Point | Avg Inventory | Stockout Rate | Fill Rate | Daily Total Cost |
 |---|---|---|---|---|---|---|
-| 90% | 2.8 units | 138.6 | 366.0 | 1.92% | 98.7% | $552.89 |
-| 95% | 3.5 units | 139.4 | 366.1 | 1.92% | 98.7% | $552.98 |
-| **99%** | **5.0 units** | **140.8** | **367.4** | **1.64%** | **98.9%** | **$554.40** |
+| 90% | 2.7 units | 138.5 | 355.3 | 1.78% | 98.6% | $5.51 |
+| 95% | 3.5 units | 139.3 | 356.1 | 1.74% | 98.7% | $5.45 |
+| **99%** | **5.0 units** | **140.8** | **357.2** | **1.67%** | **98.7%** | **$5.37** |
 
 ### Key Business Insight
 
-**Moving from 90% to 99% service level costs only $1.51/day (+0.3%) while cutting stockout frequency by 14%.** The decision is straightforward: the cost of a single lost sale or customer churn event almost certainly exceeds $1.51. For most retail contexts, the 99% policy dominates.
+**The 99% policy is the cheapest of the three.** Compared with 90%, it saves about $0.14/day (2.5%) and cuts stockout days by about 6%: at $10 per lost sale, avoided stockouts are worth more than the extra stock.
 
-The EOQ of ~687 units reflects the high fixed ordering cost ($50/order) relative to the low daily holding cost ($1.50/unit), producing an optimal policy of large, infrequent orders. If the ordering cost were negotiated down to $20, EOQ drops to ~435 units and order frequency increases — a lever worth modeling when negotiating supplier contracts.
+**Known limitation:** safety stock uses the spread of the forecast itself (0.81 units), which is much smaller than real day-to-day demand variation, and it ignores lead-time variability. All three policies are therefore under-buffered. Using Prophet's hold-out error (RMSE 4.66) instead, the same simulation gives $4.71, $4.49 and $4.09/day: the ranking holds and the gap widens.
+
+> Correction, December 2026: earlier results showed about $553/day because the yearly holding cost was charged every day, and they came from one simulated year instead of 1,000. Both are fixed and covered by `tests/`. This table was recomputed from the rounded demand parameters above.
+
+The EOQ of ~687 units reflects the high fixed ordering cost ($50/order) relative to the low yearly holding cost ($1.50/unit), producing an optimal policy of large, infrequent orders. If the ordering cost were negotiated down to $20, EOQ drops to ~435 units and order frequency increases — a lever worth modeling when negotiating supplier contracts.
 
 ## Key Insight
 
@@ -71,7 +75,7 @@ data/raw/train.csv
 data/processed/demand_features.parquet
         │
         ▼
-[ forecasting.py ]       ← Naive · MA · ARIMA · Prophet · XGBoost
+[ forecasting.py ]       ← Naive · MA · ARIMA · Prophet (XGBoost optional)
         │
         ├── results/forecasts/store{n}_item{n}_forecast.csv
         │
@@ -101,12 +105,7 @@ Supply-Chain-Optimization/
 ├── data/
 │   ├── raw/                     # place Kaggle CSVs here
 │   └── processed/               # auto-generated parquet features
-├── notebooks/
-│   ├── 01_data_exploration.ipynb
-│   ├── 02_demand_forecasting.ipynb
-│   ├── 03_inventory_optimization.ipynb
-│   └── 04_simulation_analysis.ipynb
-├── results/
+├── results/                     # created by the pipeline
 │   ├── forecasts/               # per-SKU forecast CSVs
 │   ├── plots/                   # PNG charts
 │   └── scenario_analysis.csv    # scenario comparison table
@@ -117,6 +116,8 @@ Supply-Chain-Optimization/
 │   ├── inventory_models.py
 │   ├── simulation.py
 │   └── visualization.py
+├── tests/
+│   └── test_simulation.py
 ├── run_pipeline.py              # end-to-end entry point
 ├── requirements.txt
 └── .gitignore
@@ -130,7 +131,7 @@ Supply-Chain-Optimization/
 Raw CSVs are ingested, column-mapped via `dataset_adapter.py`, cleaned (negative/missing demand set to zero), and aggregated to daily SKU-level series. Calendar features (day of week, month, weekend flag), lag features (1, 7, 14, 28 days), and rolling means are added to produce `demand_features.parquet`.
 
 ### Phase 2 — Demand Forecasting
-Five models are trained on a rolling-origin train/test split and evaluated on MAE, RMSE, and MAPE. Prophet handles weekly and yearly seasonality natively and produces the best results on this dataset. The winning model's 90-day forward forecast is saved and passed downstream as the demand signal for inventory optimization.
+Four models are trained on a time-ordered train/test split and evaluated on MAE, RMSE, and MAPE. Prophet handles weekly and yearly seasonality natively and produces the best results on this dataset. All 90-day forward forecasts are saved, and their average is the demand signal for inventory optimization. An XGBoost model with lag features is also in the code, switched off by default.
 
 ### Phase 3 — Inventory Optimization
 Classical operations research models from Silver et al.:
@@ -144,12 +145,12 @@ Demand parameters ($\mu$, $\sigma$) are drawn directly from the forecast, not hi
 
 ### Phase 4 — Monte Carlo Simulation
 A continuous-review $(Q, R)$ policy is simulated for 365 days across 1,000 scenarios with:
-- Stochastic daily demand (Poisson or Normal)
+- Stochastic daily demand (Poisson or Normal), identical across policies
 - Discrete lead time distribution ({5, 7, 10} days with configurable probabilities)
 - Full order pipeline tracking (orders in transit)
 - Per-day cost accounting (holding, stockout, ordering)
 
-The simulation reveals the distribution of outcomes, not just point estimates — critical for risk-aware decision-making.
+Results are averaged over all scenarios, so they don't depend on one lucky or unlucky year.
 
 ---
 
@@ -172,6 +173,9 @@ python3 run_pipeline.py --store 2 --item 15
 
 # 5. Skip data ingestion if parquet already exists
 python3 run_pipeline.py --skip-data
+
+# 6. Run the tests
+python3 -m unittest discover tests
 ```
 
 Outputs are written to `results/forecasts/`, `results/plots/`, and `results/scenario_analysis.csv`.
@@ -185,10 +189,9 @@ Outputs are written to `results/forecasts/`, `results/plots/`, and `results/scen
 | Data | pandas, numpy, pyarrow |
 | Forecasting | statsmodels (ARIMA), prophet, xgboost, scikit-learn |
 | Inventory math | Standard library (statistics.NormalDist) |
-| Simulation | numpy (vectorized Monte Carlo) |
+| Simulation | numpy (Monte Carlo) |
 | Visualization | matplotlib, seaborn |
 | Config | PyYAML |
-| Notebooks | JupyterLab, ipykernel |
 
 ---
 
@@ -231,12 +234,12 @@ The pipeline follows a typical analytics workflow used in operations consulting:
 2. **Forecast demand**
    - Train multiple forecasting models
    - Evaluate with MAE, RMSE, and MAPE
-   - Select the best-performing model per SKU
+   - Average the forecasts into one demand signal
 
 3. **Optimize inventory policy**
    - Compute EOQ based on demand and cost structure
    - Estimate safety stock under service-level constraints
-   - Derive reorder points accounting for lead-time uncertainty
+   - Derive reorder points from expected lead-time demand
 
 4. **Validate via simulation**
    - Run Monte Carlo simulations of the $(Q,R)$ policy
